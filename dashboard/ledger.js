@@ -70,7 +70,7 @@ el.textContent = '✕ re-run mismatch: values ' + v.values + ', verdicts ' + v.v
 }
 }, 50);
 }
-function renderFormula() { $('fstrip').innerHTML = DATA.cover_fstrip_html; }
+function renderFormula() { $('fstrip').innerHTML = DATA.cover_fstrip_html; $('evidence').innerHTML = DATA.cover_evidence_html; }
 function renderTabs() {
 var a = DATA.accounting;
 var tabs = [
@@ -182,8 +182,8 @@ N + factor(r.implied_value_usd / r.tvl_usd) + '</td>' +
 N + bandBar(r, 1) + ' ' + money(r.p25_usd) + '–' + money(r.p75_usd) + '</td>' +
 N + moneySigned(e.gross) + '</td>' +
 N + signed(e.net, moneySigned(e.net)) + ' / ' + signed(e.netLow, moneySigned(e.netLow)) + '</td>' +
-N + money(e.breakEven) + '</td>' +
 N + signed(e.netPerHour, moneySigned(e.netPerHour)) + '</td>' +
+N + money(e.breakEven) + '</td>' +
 '<td>' + chip(e.verdict) + '</td>' +
 '<td class="plan" title="' + esc(r.chains.join(', ') || '—') + '">' + (farm ? '' : (open ? '▾ ' : '▸ ')) + esc(r.plan_action) + ' · ' + gasMoney(r.plan_fees_usd) + ' · ' + MODEL.planHours(r).toFixed(1) + ' h</td>' +
 (farm ? '<td></td>' : '<td><button class="cmp-btn' + (cmpOn ? ' on' : '') + '" data-cmp="' + esc(r.slug) + '">' + (cmpOn ? '✓ Comparing' : '⇄ Compare') + '</button></td>') + '</tr>';
@@ -378,10 +378,11 @@ var derive = kvRows([
 ]);
 var psT = Math.round(Math.min(20000, Math.max(1000, r.tvl_usd * 0.00025)));
 var econ = kvRows([
-['Expected slice', 'implied × ' + Math.round(state.share * 100) + '% × ticket ÷ TVL', moneySigned(e.gross)],
+['Expected drop (slice)', 'implied × ' + Math.round(state.share * 100) + '% × ticket ÷ TVL', moneySigned(e.gross)],
 ...(share == null ? [] : [['Slice × time share ' + Math.round(share * 100) + '%', 'context only', moneySigned(e.gross * share)]]),
-['Gas + time', 'gas ' + gasMoney(MODEL.planGas(r)) + ' + ' + MODEL.planHours(r).toFixed(1) + ' h at $2.40/h', moneySigned(-(e.cost - e.forgone))],
-['Yield forgone, net', 'T-bill 4% − own yield (0% assumed)', '−$' + Math.round(e.forgone) + ' … $0'],
+['Gas', 'plan steps at the chain rate', moneySigned(-MODEL.planGas(r))],
+['Time', MODEL.planHours(r).toFixed(1) + ' h at $2.40/h', moneySigned(-MODEL.planHours(r) * FA.hourly_rate_usd)],
+['T-bill forgone, net', 'T-bill 4% − own yield (0% assumed)', '−$' + Math.round(e.forgone) + ' … $0'],
 ['Net expected value', 'at own yield 0%', moneySigned(e.net), true],
 ['Net at band low end', 'at P25, same costs', moneySigned(e.netLow)],
 ['Break-even value', 'launch must reach this', money(e.breakEven)],
@@ -408,8 +409,7 @@ el.innerHTML =
 '<h3>Is it worth farming? \u2014 what if: ' + D + 'at $' + lc(state.ticket) + ', ' + Math.round(state.share * 100) + '% share' + (drop ? ', value \u2212' + Math.round(drop * 100) + '%' : '') + '</span></h3>' + econ +
 '<h3>Sensitivity: net by deposit × share</h3>' +
 '<table class="oos"><thead><tr><th>Deposit \\ share</th>' + H + '5%</th>' + H + '10%</th>' + H + '20%</th></tr></thead><tbody>' + grid + '</tbody></table>' +
-'<p class="oos-note">' + sliceLine + '</p>' +
-'<p class="oos-note">' + dropLine + '</p>' +
+'<p class="oos-note">' + sliceLine + ' ' + dropLine + '</p>' +
 '<h3>Farm plan — 8 dated steps</h3>' + stepsHtml(r) +
 '</div></div>';
 el.hidden = false;

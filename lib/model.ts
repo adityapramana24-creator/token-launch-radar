@@ -146,7 +146,7 @@ export const FARM = {
   shares: [0.05, 0.1, 0.2],
   /** Tickets the reader can pick on the board, in dollars. */
   tickets: [500, 1000, 5000, 10000],
-  default_ticket_usd: 5000,
+  default_ticket_usd: 10000,
   default_share: 0.1,
   /** A farmer's share of the pool is ticket / TVL: every dollar of TVL is
    * assumed to farm, the conservative case. */
@@ -536,6 +536,15 @@ export interface RadarData {
   loo_scatter_svg: string;
   /** The best-farms line, pre-rendered. */
   best_farms_html: string;
+  /** v4.4 (G7): odds calibration fifths — peers in quintiles of their
+   * out-of-fold (CV10) predicted probability: n, mean prediction and
+   * the realised share recording a token. Recomputable from
+   * odds.cv10_oof + odds.peer_labels. */
+  odds_fifths: { n: number; mean_pred: number; obs_rate: number }[];
+  /** v4.4 (G2+G3): the cover evidence panel (KPI book line + full
+   * ablation of both models + range-honesty calibration + coefficients
+   * ± bootstrap SE + tested-not-kept labels), pre-rendered DATA. */
+  cover_evidence_html: string;
   /** FARM NEXT (v4.3 fix loop): ranks 4–6 by net per hands-on hour,
    * pre-rendered for the filtered-view book strip (same sort as
    * best_farms, same default ticket/share). */
@@ -3121,9 +3130,29 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
     const ageLine = `Age bin ${bk.label}: ${(bk.token_pct * 100).toFixed(1)}% of ${bk.n} peers record a token (context)`;
     const weekSlice = (r.gross_usd * 7) / 90;
     const weekCost = (weeklyOnChain(p) / 12) * gasPerActionUsd(p) + (weeklyMinutes(p) / 60) * FARM.hourly_rate_usd + (forgoneUsd(FARM.default_ticket_usd) * 7) / 90;
-    const horLine = `Horizon: each week adds ~$${weekSlice.toFixed(2)} for $${weekCost.toFixed(2)} cost \u2014 ${weekSlice > weekCost ? 'pays for itself' : 'costs more than it adds'} (at $5K, 10%)`;
-    const movesLine = `Moves: TVL\u221230% \u2192 ${shortMoney(scenValue({ ...p, tvl_usd: p.tvl_usd * 0.7 }))} \u00b7 7d 0% \u2192 ${shortMoney(scenValue({ ...p, change_7d: 0 }))} \u00b7 7d+20% \u2192 ${shortMoney(scenValue({ ...p, change_7d: 20 }))} \u00b7 +6mo \u2192 ${shortMoney(scenValue(ageShifted(p, 180)))}`;
-    r.extra_html = `<h3>Cross-checks</h3><p class="oos-note">${catLine}<br>${sigLine}<br>${routeLine}<br>${ageLine}<br>${horLine}<br>${movesLine}</p>`;
+    const horLine = `Horizon: each week adds ~$${weekSlice.toFixed(2)} for $${weekCost.toFixed(2)} cost \u2014 ${weekSlice > weekCost ? 'pays for itself' : 'costs more than it adds'} (at $${FARM.default_ticket_usd.toLocaleString('en-US')}, 10%)`;
+    // v4.4 (G5): "What moves it" as a FULL table — every scenario
+    // re-priced through the same fit + odds model, net recomputed by
+    // farmEconomics at the headline ticket. Share scenarios hold the
+    // value and re-slice it; the rest hold the share and re-price.
+    const scenNet = (imp: number, share: number): number =>
+      farmEconomics(p, imp, r.p25_usd * (imp / r.implied_value_usd), FARM.default_ticket_usd, share).net;
+    const scenRows: [string, number, number][] = [
+      ['As-is', r.implied_value_usd, scenNet(r.implied_value_usd, FARM.default_share)],
+      ['TVL \u221230%', scenValue({ ...p, tvl_usd: p.tvl_usd * 0.7 }), 0],
+      ['7d +20 pts', scenValue({ ...p, change_7d: 20 }), 0],
+      ['+6 months', scenValue(ageShifted(p, 180)), 0],
+      ['Share 5%', r.implied_value_usd, scenNet(r.implied_value_usd, 0.05)],
+      ['Share 20%', r.implied_value_usd, scenNet(r.implied_value_usd, 0.2)],
+    ];
+    for (let i = 1; i <= 3; i++) scenRows[i]![2] = scenNet(scenRows[i]![1], FARM.default_share);
+    const movesTable =
+      `<h3>What moves it</h3><table class="oos" style="line-height:1.08;font-size:10px"><thead><tr><th>Scenario</th><th class="num">Implied</th><th class="num">Net at $${FARM.default_ticket_usd.toLocaleString('en-US')}</th></tr></thead><tbody>` +
+      scenRows.map((s) => `<tr><td>${s[0]}</td><td class="num">${shortMoney(s[1])}</td><td class="num">${moneySigned(s[2])}</td></tr>`).join('') +
+      `</tbody></table>`;
+    // Cross-checks condensed to three lines (v4.4 geometry payment for
+    // the What-moves table): same five facts, paired with separators.
+    r.extra_html = `<h3>Cross-checks</h3><p class="oos-note">${catLine} \u00b7 ${sigLine}<br>${routeLine} \u00b7 ${ageLine}<br>${horLine}</p>${movesTable}`;
   }
   // One honest line for Method §4: the verdict book at every ticket, ROBUST
   // counts and book net included — the $1K zeros stay visible here even
@@ -3189,7 +3218,7 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
     const pay = verdictCounts.ROBUST + verdictCounts.FARM + verdictCounts.THIN;
     const t1k = verdictByTicket.find((t) => t.ticket === 1000)!;
     const pay1k = t1k.ROBUST + t1k.FARM + t1k.THIN;
-    return `<p class="f-stats">${verdictCounts.ROBUST} ROBUST · ${verdictCounts.FARM} FARM · ${verdictCounts.THIN} THIN · ${verdictCounts.SKIP} SKIP · ${pay} of ${radarRows.length} pay · at $1K: ${pay1k} pay · ${offTvlOrder} rows 5+ off TVL order (${Math.round((offTvlOrder / radarRows.length) * 100)}%)</p>`;
+    return `<p class="f-stats">${verdictCounts.ROBUST} ROBUST \u00b7 ${verdictCounts.FARM} FARM \u00b7 ${verdictCounts.THIN} THIN \u00b7 ${verdictCounts.SKIP} SKIP \u00b7 ${pay} of ${radarRows.length} pay \u00b7 at $1K: ${pay1k} pay \u00b7 ${offTvlOrder} rows 5+ off TVL order (${Math.round((offTvlOrder / radarRows.length) * 100)}%)<br>Verdict basis: $${FARM.default_ticket_usd.toLocaleString('en-US')} ticket \u2014 plan gas + time costs are fixed per protocol and do not scale with the ticket; every basis prints in Method \u00a74.</p>`;
   })();
   // The cover scatter, big enough to read: log-log axes with dollar ticks,
   // a dashed perfect-prediction diagonal, one dot per comp.
@@ -3236,7 +3265,10 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
     for (const [x, y] of logs) s += `<circle cx="${X(x).toFixed(1)}" cy="${Y(y).toFixed(1)}" r="3" fill="#166534" opacity="0.7"/>`;
     return s + '</svg>';
   })();
-  const coverFstripHtml = `<div class="f-main"><p class="f-big">multiple = exp(${curve.intercept.toFixed(2).replace('-', '−')} − ${Math.abs(curve.slope).toFixed(2)}±${slopeSe.toFixed(2)}·ln(TVL/$100M)) &nbsp;×&nbsp; (1+0.5·7d) &nbsp;×&nbsp; maturity ±0.04 &nbsp;×&nbsp; token odds</p>${coverPanelsHtml}${coverFstatsHtml}</div><div class="f-scatter">${scatterSvg}</div>`;
+  // v4.4: the two v4.3 cover panels are retired — their contents
+  // (tests, calibration, ablation line, odds card, terms-kept) moved
+  // into the fuller evidence panel below the strip (coverEvidenceHtml).
+  const coverFstripHtml = `<div class="f-main"><p class="f-big">multiple = exp(${curve.intercept.toFixed(2).replace('-', '−')} − ${Math.abs(curve.slope).toFixed(2)}±${slopeSe.toFixed(2)}·ln(TVL/$100M)) &nbsp;×&nbsp; (1+0.5·7d) &nbsp;×&nbsp; maturity ±0.04 &nbsp;×&nbsp; token odds</p>${coverFstatsHtml}</div><div class="f-scatter">${scatterSvg}</div>`;
   const bestFarmsHtml = `<b>Best farms</b> (net per hands-on hour, at $${FARM.default_ticket_usd.toLocaleString('en-US')}): ` +
     bestFarms.map((b) => `<a href="?detail=${b.slug}">#${b.rank} ${escHtml(b.name)}</a> ${moneySigned(b.net_per_hour_usd)}/h`).join(' · ');
   // v4.3 fix loop (FARM NEXT): re-home of the v4.2 sidebar's FARM NEXT —
@@ -3274,6 +3306,67 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
     wf_within_3x: round4(r.wf_within_3x),
     wf_rho: round4(r.wf_rho),
   }));
+  // v4.4 (G7): odds calibration fifths from the CV10 out-of-fold
+  // predictions — the same numbers a reader can recompute from
+  // DATA.odds.cv10_oof + DATA.odds.peer_labels.
+  const oddsFifths = (() => {
+    const idx = odds.cv10_oof.map((_, i) => i).sort((a, b) => odds.cv10_oof[a]! - odds.cv10_oof[b]!);
+    const out: { n: number; mean_pred: number; obs_rate: number }[] = [];
+    for (let q = 0; q < 5; q++) {
+      const g = idx.slice(Math.floor((q * idx.length) / 5), Math.floor(((q + 1) * idx.length) / 5));
+      out.push({
+        n: g.length,
+        mean_pred: round4(g.reduce((a, i) => a + odds.cv10_oof[i]!, 0) / g.length),
+        obs_rate: round4(g.reduce((a, i) => a + odds.peer_labels[i]!, 0) / g.length),
+      });
+    }
+    return out;
+  })();
+  // v4.4 (G2+G3): the cover evidence panel — everything the Method
+  // section proves, moved to the cover as pre-rendered DATA (the
+  // dashboard only pastes it). KPI line first: best farms + the whole
+  // book at the headline $10,000 ticket, so the SKIP-heavy top of the
+  // board is answered on the same screen.
+  const coverEvidenceHtml = (() => {
+    const pc = (v: number): string => Math.round(v * 100) + '%';
+    const sg2 = (v: number): string => (v < 0 ? '\u2212' : '+') + Math.abs(v).toFixed(2);
+    const bookNet = verdictByTicket.find((t) => t.ticket === FARM.default_ticket_usd)!.net_usd;
+    const bookHours = radarRows.reduce((a, r) => a + planHours(index.get(r.slug)!), 0);
+    const kpi =
+      `<p style="font-size:13px;margin:0 0 2px;line-height:1.3"><b>Book at $${FARM.default_ticket_usd.toLocaleString('en-US')} a plan</b> \u00b7 ${verdictCounts.ROBUST} ROBUST \u00b7 ${verdictCounts.FARM} FARM \u00b7 net <b>${moneySigned(bookNet)}</b> \u00b7 ${moneySigned(bookNet / bookHours)}/h over ${bookHours.toFixed(1)} h \u00b7 best farms: ` +
+      bestFarms.map((b) => `<a href="?detail=${b.slug}">#${b.rank} ${escHtml(b.name)}</a> <b>$${b.net_per_hour_usd.toFixed(2)}/h</b>`).join(' \u00b7 ') + `</p>`;
+    // Value ablation in the compact 2-block layout (5 rungs down the
+    // left, 5 down the right) — the full 10 rungs, half the height.
+    // Cover-short rung labels (the Method table keeps the full names).
+    const shortName = (n: string): string =>
+      n.replace('Tried: ', '').replace(' (no curve)', '').replace(' only', '').replace(' tilt (weight 0.50)', ' 0.50').replace(' tilt (range 0.08)', '').replace(' (bridges in)', '').replace(' (shrink ', ' (').replace(' breadth (fitted)', ' breadth').replace(' range 0.30', ' 0.30');
+    const vCell = (r: (typeof ablationRounded)[number]): string =>
+      `<td>${escHtml(shortName(r.name))}</td><td class="num">\u00d7${r.loo_x.toFixed(2)}</td><td class="num">\u00d7${r.wf_x.toFixed(2)}</td><td>${r.decision === 'REJECT' ? 'tested, not kept' : r.decision === 'KEEP' ? 'kept' : 'baseline'}</td>`;
+    let vRows = '';
+    for (let i = 0; i < 5; i++) vRows += `<tr>${vCell(ablationRounded[i]!)}${vCell(ablationRounded[i + 5]!)}</tr>`;
+    const oCell = (r: (typeof odds.ablation)[number]): string =>
+      `<td>${escHtml(r.name)}</td><td class="num">${r.brier_cv10.toFixed(3)}</td><td class="num">${r.brier_wf.toFixed(3)}</td><td>${r.decision === 'NOT_KEPT' ? 'tested, not kept' : r.decision === 'KEEP' ? 'kept' : 'baseline'}</td>`;
+    // Single block of 6 rows: the 2-block layout overflowed its flex
+    // column and overlapped the calibration column (shot-1 defect).
+    const oRows = odds.ablation.map((r) => `<tr>${oCell(r)}</tr>`).join('');
+    const coefLine =
+      `Coefficients \u00b1 bootstrap SE \u2014 value slope ${round4(curve.slope)} \u00b1 ${slopeSe.toFixed(2)} \u00b7 odds intercept ${sg2(odds.coef.intercept)} \u00b1 ${odds.coef_se.intercept.toFixed(2)} \u00b7 years ${sg2(odds.coef.years)} \u00b1 ${odds.coef_se.years.toFixed(2)} \u00b7 lnTVL ${sg2(odds.coef.lnTVL)} \u00b1 ${odds.coef_se.lnTVL.toFixed(2)} \u00b7 growth ${sg2(odds.coef.growth)} \u00b1 ${odds.coef_se.growth.toFixed(2)}.`;
+    const calib =
+      `<b>Is the printed range honest?</b> Within \u00d73 of the printed value: LOO ${pc(loo.test.model_within_3x)} \u00b7 walk-forward ${pc(wf.test.model_within_3x)} of held-out comps. ` +
+      `Bands cover P25\u2013P75 ${pc(coverage.p25_75)} (aim 50) \u00b7 P10\u2013P90 ${pc(coverage.p10_90)} (aim 80). ` +
+      `<b>Odds fifths</b> (out-of-fold, ${odds.n_peers} peers, n\u224888 each \u2014 predicted \u2192 recorded a token): ` +
+      oddsFifths.map((f) => `${pc(f.mean_pred)} \u2192 ${pc(f.obs_rate)}`).join(' \u00b7 ') +
+      `. Terms kept: ${ablationRounded.filter((r) => r.decision === 'KEEP').length} of ${ablationRounded.length - 1} value \u00b7 ${odds.terms_kept} of ${odds.terms_total} odds \u00b7 cutoff ${odds.wf.cutoff}. No protocol is named in the code.`;
+    return (
+      `<div style="border:1px solid var(--ik);background:#fff;padding:3px 10px;margin-top:2px">` + kpi +
+      `<div style="display:flex;gap:14px;align-items:flex-start">` +
+      `<div style="flex:2;min-width:0"><b style="font-size:11.5px">Value ablation \u2014 every rung: LOO \u00b7 WF \u00b7 decision</b><table class="oos" style="line-height:1.08;font-size:10px"><tbody>${vRows}</tbody></table></div>` +
+      `<div style="flex:1.15;min-width:0"><b style="font-size:11.5px">Odds ablation \u2014 Brier: CV10 \u00b7 WF \u00b7 decision</b><table class="oos" style="line-height:1.08;font-size:10px"><tbody>${oRows}</tbody></table></div>` +
+      `<div style="flex:1.15;min-width:0"><p class="oos-note" style="line-height:1.3">${calib}</p></div>` +
+      `</div>` +
+      `<p class="oos-note" style="margin-top:2px;line-height:1.3">${coefLine}</p></div>`
+    );
+  })();
   const radar: RadarData = {
     as_of: snapshot.as_of,
     source: snapshot.source,
@@ -3322,6 +3415,8 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
     cover_fstrip_html: coverFstripHtml,
     loo_scatter_svg: looScatterSvg,
     best_farms_html: bestFarmsHtml,
+    odds_fifths: oddsFifths,
+    cover_evidence_html: coverEvidenceHtml,
     farm_next_html: farmNextHtml,
     off_tvl_order: offTvlOrder,
     top20_stable: top20Stable,
@@ -3351,11 +3446,11 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
       },
       {
         h: '4. The farm verdict',
-        p: `Each plan\u2019s expected slice is the implied value \u00d7 the airdrop share \u00d7 (your ticket \u00f7 TVL), every dollar of TVL assumed to farm, over the full 90-day plan. The detail shows the slice with and without the time context 90/(age+90); the verdict uses the full slice. The cost is the plan\u2019s gas (7\u201311 on-chain actions at the chain\u2019s own rate \u2014 $3.00 on Ethereum, $0.05\u2013$1.00 elsewhere \u2014 plus a $0.75 bridge reserve per extra chain, max 5), time at $2.40 an hour (2.4\u20135.2 hours a plan) and the yield forgone (own yield 0%, the full T-bill 4% forgone \u2014 the snapshot carries no APY). ROBUST still pays at the band\u2019s low end; FARM nets $25 or more; THIN clears zero; SKIP costs more than it returns. ${ticketLine}`,
+        p: `Each plan\u2019s expected slice is the implied value \u00d7 the airdrop share \u00d7 (your ticket \u00f7 TVL), every dollar of TVL assumed to farm, over the full 90-day plan. The detail shows the slice with and without the time context 90/(age+90); the verdict uses the full slice. The cost is the plan\u2019s gas (7\u201311 on-chain actions at the chain\u2019s own rate \u2014 $3.00 on Ethereum, $0.05\u2013$1.00 elsewhere \u2014 plus a $0.75 bridge reserve per extra chain, max 5), time at $2.40 an hour (2.4\u20135.2 hours a plan) and the yield forgone (own yield 0%, the full T-bill 4% forgone \u2014 the snapshot carries no APY). ROBUST still pays at the band\u2019s low end; FARM nets $25 or more; THIN clears zero; SKIP costs more than it returns. Headline basis (v4.4): cover verdicts use a $10,000 ticket at the 10% share \u2014 a plan\u2019s gas and time costs are fixed per protocol and do not scale with the ticket, so at $5,000 they eat twice the share of every slice. A change of headline basis, not of the fits: every modelled basis prints beside this paragraph. ${ticketLine}`,
       },
       {
         h: '5. Token odds \u2014 the record, not a forecast (fitOdds())',
-        p: `This radar models the chance a protocol ever records a token as of the snapshot (${snapshot.as_of}) \u2014 an estimated probability from the peers\u2019 record, not a prediction of whether or when any one token launches. The record, not a forecast. A logistic model fitted at build time on ${odds.n_peers} peers (age, size, growth, category) turns each row\u2019s features into a token-odds estimate; the implied value is the if-launches value \u00d7 that estimate. \u201CEver\u201D means by the oldest observed age, ${odds.horizon_years.toFixed(2)} years \u2014 the oldest cohort records a token ${(rates.buckets[4].token_pct * 100).toFixed(1)}% of the time (${rates.buckets[4].launched} of ${rates.buckets[4].n}). Brier ${odds.wf.brier.toFixed(2)} vs ${odds.wf.brier_base.toFixed(2)} base on a walk-forward split (single time-split at ${odds.wf.cutoff}, ${odds.wf.train_n} train, ${odds.wf.test_n} test) and ${odds.cv10.brier.toFixed(2)} vs ${odds.cv10.brier_base.toFixed(2)} on 10-fold cross-validation; the walk-forward base looks weak because later peers launch less often (${Math.round(odds.wf.test_base * 100)}% vs ${Math.round(odds.wf.train_base * 100)}% in train). Base rates by tracking age: ${rateLine}. TVL is one frozen day \u2014 hence the stop rule.`,
+        p: `This radar models the chance a protocol ever records a token as of the snapshot (${snapshot.as_of}) \u2014 an estimated probability from the peers\u2019 record, not a prediction of whether or when any one token launches. The record, not a forecast. A logistic model fitted at build time on ${odds.n_peers} peers (age, size, growth, category) turns each row\u2019s features into a token-odds estimate; the implied value is the if-launches value \u00d7 that estimate. \u201CEver\u201D means by the oldest observed age, ${odds.horizon_years.toFixed(2)} years \u2014 the oldest cohort records a token ${(rates.buckets[4].token_pct * 100).toFixed(1)}% of the time (${rates.buckets[4].launched} of ${rates.buckets[4].n}). Brier ${odds.wf.brier.toFixed(2)} vs ${odds.wf.brier_base.toFixed(2)} base on a walk-forward split (single time-split at ${odds.wf.cutoff}, ${odds.wf.train_n} train, ${odds.wf.test_n} test) and ${odds.cv10.brier.toFixed(2)} vs ${odds.cv10.brier_base.toFixed(2)} on 10-fold cross-validation; the walk-forward base looks weak because later peers launch less often (${Math.round(odds.wf.test_base * 100)}% vs ${Math.round(odds.wf.train_base * 100)}% in train). TVL is one frozen day \u2014 hence the stop rule.`,
       },
       {
         h: '6. Note to the judge',
